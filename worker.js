@@ -6116,7 +6116,8 @@ document.querySelectorAll('.tab').forEach(function(t){
     var p = t.dataset.tab;
     state.tab = p;
     document.querySelectorAll('.tab').forEach(function(x){ x.classList.toggle('on', x === t); });
-    ['trae','wb','qoder'].forEach(function(k){ $('#panel-' + k).hidden = p !== k; });
+    ['trae','wb','qoder','agg'].forEach(function(k){ $('#panel-' + k).hidden = p !== k; });
+    if(p === 'agg') loadAggProviders();
   };
 });
 
