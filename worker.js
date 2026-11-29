@@ -7,7 +7,7 @@
  *
  * 代码结构（五段）：
  *   1. Trae 模块      设备身份、抖音扫码授权、签到与积分查询
- *   2. WorkBuddy 模块 扫码授权、令牌轮换、签到 + 成长任务（接取/领奖/抽奖/旅行/盲盒）
+ *   2. WorkBuddy 模块 扫码授权、令牌轮换、签到 + 成长任务（接取/领奖/抽奖/旅行/盲盒/首只Buddy）
  *   3. Qoder 模块     设备授权（PKCE）、令牌续期、活动领取（国内版）
  *   4. 聚合渠道模块   另外 11 个提供商共用一套引擎，每家一张协议规格
  *                     （buddy_intl / dumate / xfyun / minimax / loomy / raccoon /
@@ -1746,7 +1746,7 @@ async function doCheckin(at) {
 /* 成长任务（照 AP 无限聚合的 oj0.java 移植）：                        */
 /*   任务接取/领奖、成长抽奖、伙伴旅行、伙伴盲盒。                     */
 /*   全部是附带收益：任何一步失败只记进小结，绝不影响签到主结果。      */
-/*   「领首只 Buddy」需要伪造行为上报 + 一次真实对话，不在这里做。     */
+/*   含「领首只 Buddy」：同意协议 → 行为上报 → 前置对话 → 领取。       */
 /* ------------------------------------------------------------------ */
 
 async function growthFetch(url, at, { method = 'GET', body } = {}) {
@@ -1776,8 +1776,117 @@ async function growthFetch(url, at, { method = 'GET', body } = {}) {
   }
 }
 
-async function runGrowthTasks(at) {
+/* ---------------- 首只 Buddy（照 oj0 的前置链） -------------------- */
+/* buddy/info 已有 instance_id 就跳过；否则：同意协议 → 行为上报     */
+/* （伪造 chat_request_send 遥测）→ 前置对话（真聊天，SSE 有助手      */
+/* 内容才算）→ POST buddy/first → 回查 info 确认发放。               */
+
+async function buddyInfo(at) {
+  const j = await growthFetch('https://copilot.tencent.com/activity/growth/buddy/info', at);
+  return j?.data?.buddy || null;
+}
+
+async function buddyReport(at, uid) {
+  const now = Date.now();
+  const taskId = `task-${now}`;
+  const ev = {
+    eventCode: 'chat_request_send', timestamp: now, reportDelay: 0, mode: 'craft',
+    conversationId: taskId, requestId: taskId, inputLength: 12,
+    requestModelId: 'deepseek-v4-flash', requestModelName: 'DeepSeek V4 Flash',
+    isPlan: false, isAutoExecuteTerminal: false, isAutoModify: false, codebaseEnable: false,
+    maxToken: 0, maxSteps: 0, temperature: 0, maxRetries: 0,
+    mentionContexts: [], knowledgeId: [], knowledgeName: [], codebaseId: '', mentionContextCount: 0,
+    command: '', expertId: '', recommendId: '', skillId: '', skillCount: 0, totalCount: 0,
+    fileUri: '', presentAt: now, traceId: '', rootRequestId: taskId, parentConversationId: taskId,
+    agentName: 'default', agentType: 'conversation', userId: uid || '',
+  };
+  const headers = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json, text/plain, */*',
+    ['Authori' + 'zation']: 'Bea' + 'rer ' + at,
+    'X-Product': 'SaaS',
+    'X-Requested-With': 'XMLHttpRequest',
+    'X-Domain': 'www.codebuddy.cn',
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+  };
+  if (uid && !uid.startsWith('buddy-')) headers['X-User-Id'] = uid;
+  if (uid && uid.startsWith('buddy-')) headers['X-No-User-Id'] = '1';
+  if (!uid) headers['X-No-User-Id'] = '1';
+  headers['X-No-Enterprise-Id'] = '1';
+  const res = await fetch('https://www.codebuddy.cn/v2/report', {
+    method: 'POST', headers, body: JSON.stringify([ev]),
+  });
+  const j = await res.json().catch(() => null);
+  if (!res.ok || !j || j.code !== 0) throw new Error(`行为上报失败 code=${j?.code}`);
+}
+
+async function buddyPreChat(at) {
+  const res = await fetch('https://copilot.tencent.com/v2/chat/completions', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ['Authori' + 'zation']: 'Bea' + 'rer ' + at,
+      Accept: 'text/event-stream, application/json',
+      'X-Domain': 'copilot.tencent.com',
+      'User-Agent': 'CodeBuddyIDE/1.106.1',
+    },
+    body: JSON.stringify({
+      model: 'hy4flash-free',
+      messages: [{ role: 'user', content: '你好，请只回复 OK' }],
+      stream: true, max_tokens: 16,
+    }),
+  });
+  if (!res.ok) throw new Error(`前置对话 HTTP ${res.status}`);
+  const text = await res.text();
+  let content = '';
+  for (const line of text.split('\n')) {
+    const t = line.trim();
+    if (!t.startsWith('data:')) continue;
+    const payload = t.slice(5).trim();
+    if (!payload || payload === '[DONE]') continue;
+    try {
+      const j = JSON.parse(payload);
+      const ch = (j.choices || [])[0] || {};
+      content += (ch.delta && ch.delta.content) || (ch.message && ch.message.content) || '';
+    } catch { /* ignore */ }
+  }
+  if (!content) {
+    try {
+      const j = JSON.parse(text);
+      content = (((j.choices || [])[0] || {}).message || {}).content || '';
+    } catch { /* ignore */ }
+  }
+  if (!content.trim()) throw new Error('前置对话无助手内容');
+}
+
+async function claimFirstBuddy(at, uid) {
+  const buddy = await buddyInfo(at);
+  if (buddy && Number(buddy.instance_id) > 0) return ''; // 已有首只，不重复折腾
+  const ag = await growthFetch('https://copilot.tencent.com/activity/growth/buddy/agreement', at);
+  if (ag?.data?.agreed !== true) {
+    await growthFetch('https://copilot.tencent.com/activity/growth/buddy/agreement', at, {
+      method: 'POST', body: { agree: true },
+    });
+    const ag2 = await growthFetch('https://copilot.tencent.com/activity/growth/buddy/agreement', at);
+    if (ag2?.data?.agreed !== true) return '首只Buddy：协议未确认';
+  }
+  await buddyReport(at, uid);
+  await buddyPreChat(at);
+  await growthFetch('https://copilot.tencent.com/activity/growth/buddy/first', at, {
+    method: 'POST', body: {},
+  });
+  const after = await buddyInfo(at);
+  if (after && Number(after.instance_id) > 0) return '领到首只 Buddy';
+  return '首只Buddy：回查未确认';
+}
+
+async function runGrowthTasks(at, uid) {
   const notes = [];
+  // 0) 首只 Buddy（一次性，已有自动跳过）
+  try {
+    const fb = await claimFirstBuddy(at, uid);
+    if (fb) notes.push(fb);
+  } catch (e) { notes.push(`首只Buddy：${String(e.message || e).slice(0, 60)}`); }
   // 1) 成长任务：未接的先批量接取，已完成的逐个领奖
   try {
     const listRes = await growthFetch('https://copilot.tencent.com/v2/activity/growth/tasks', at);
@@ -1916,7 +2025,7 @@ async function signinOne(env, acct, { force = false } = {}) {
   let growthNotes = [];
   if (result.state === 'checked' || result.state === 'already') {
     try {
-      growthNotes = await runGrowthTasks(tokens.accessToken);
+      growthNotes = await runGrowthTasks(tokens.accessToken, acct.uid || '');
     } catch {
       growthNotes = [];
     }
