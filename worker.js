@@ -4326,9 +4326,25 @@ async function persistAccount(env, fields) {
 /* 路由处理                                                            */
 /* ------------------------------------------------------------------ */
 
+
+/* 每家的取凭据指引（控制台展示用） */
+const GUIDES = {
+  buddy_intl: { url: 'https://www.workbuddy.ai', steps: ['电脑浏览器打开 www.workbuddy.ai 并登录', '按 F12 → 应用（Application）→ 本地存储（Local Storage）→ 选 www.workbuddy.ai', '找到 access_token 和 refresh_token，把两段值一起复制，整段粘进下方智能框（会自动分开填）'] },
+  minimax: { url: 'https://agent.minimax.cn', steps: ['电脑浏览器打开 agent.minimax.cn 并登录', '按 F12 → 应用 → 本地存储，找到 access_token 与 refresh_token', '两段值一起复制，整段粘进下方智能框（会自动分开填）'] },
+  dumate: { url: 'https://dumate.baidu.com', steps: ['电脑浏览器打开 dumate.baidu.com 并登录', '按 F12 → 网络（Network）→ 刷新页面 → 点任意一条 dumate.baidu.com 的请求', '在「请求标头」里找到 Cookie，整段复制粘进下方智能框'] },
+  xfyun: { url: 'https://agent.xfyun.cn', steps: ['电脑浏览器打开 agent.xfyun.cn 并登录', '按 F12 → 网络 → 刷新页面 → 点任意一条本站请求', '在「请求标头」里找到 Cookie，整段复制粘进下方智能框'] },
+  loomy: { url: 'https://loomyad.xunfei.cn', steps: ['在 Loomy 里登录（或电脑打开官网登录）', '复制请求头里的 token 值；整段请求头粘进智能框也能自动挑出来', '令牌约 14 天过期，失效后重新粘一次'] },
+  raccoon: { url: 'https://xiaohuanxiong.com', steps: ['电脑浏览器打开 xiaohuanxiong.com 并登录', '按 F12 → 应用 → 本地存储，复制 JWT（access_token）的值', '再到网络里复制整段 Cookie（含 raccoon_refresh_token）；两样都粘进智能框，会自动分开'] },
+  qwen_office: { url: 'https://qwenwork.cn', steps: ['电脑浏览器打开 qwenwork.cn 并登录', '按 F12 → 网络 → 刷新页面 → 点任意一条本站请求', '在「请求标头」里找到 Cookie，整段复制粘进下方智能框'] },
+  meoo: { url: 'https://meoo.com', steps: ['电脑浏览器打开 meoo.com 并登录', '按 F12 → 网络 → 刷新页面 → 点任意一条本站请求', '在「请求标头」里找到 Cookie，整段复制粘进下方智能框'] },
+  autoclaw: { url: 'https://autoclaw.zhipuai.cn', steps: ['不用粘贴：直接用下方的短信登录框，输手机号 + 验证码即可', '也可以粘 access_token / refresh_token 兜底'] },
+  codearts: { url: 'https://www.huaweicloud.com', steps: ['从 CodeArts 客户端或华为云导出/抓取凭据 JSON（需含 ak、sk、securitytoken、refreshToken、jwk）', '整段 JSON 粘进下方智能框（实验实现，未经真号验证）'] },
+  officeace: { url: 'https://www.huaweicloud.com', steps: ['从 OfficeAce 客户端或华为云导出/抓取凭据 JSON（需含 appKey、appSecret、ak、sk、securitytoken、refreshToken、jwk）', '整段 JSON 粘进下方智能框（实验实现，未经真号验证）'] },
+};
+
 async function handleProviders() {
   const out = Object.entries(PROVIDERS).map(([key, p]) => ({
-    key, name: p.name, loginKind: p.loginKind, loginHint: p.loginHint,
+    key, name: p.name, loginKind: p.loginKind, loginHint: p.loginHint, guide: GUIDES[key] || null,
   }));
   return json({ providers: out });
 }
@@ -5539,6 +5555,7 @@ const PAGE = `<!DOCTYPE html>
               <select id="aggProvider" style="flex:1"></select>
             </div>
             <div class="hint" id="aggHint"></div>
+            <div id="aggGuide" style="margin-top:8px"></div>
             <div id="aggFields" style="margin-top:10px"></div>
             <div class="row" style="margin-top:10px">
               <button class="pri" id="aggAdd">添加账号</button>
@@ -5886,9 +5903,57 @@ function renderAgg(d){
 
 var aggProviders = [];
 
+function aggSmartParse(){
+  var ta = document.getElementById('aggSmart');
+  var msg = document.getElementById('aggSmartMsg');
+  if(!ta || !msg) return;
+  var text = ta.value.trim();
+  var set = function(id, val){ var el = document.getElementById(id); if(el && val) el.value = val; };
+  var found = [];
+  if(!text){ msg.textContent = ''; return; }
+  var jsonObj = null;
+  var m = text.match(/\{[\s\S]*\}/);
+  if(m){ try { jsonObj = JSON.parse(m[0]); } catch(e) { jsonObj = null; } }
+  var pick = function(obj, keys){
+    if(!obj || typeof obj !== 'object') return '';
+    for(var i = 0; i < keys.length; i++){ if(obj[keys[i]]) return String(obj[keys[i]]); }
+    return '';
+  };
+  if(jsonObj){
+    var at = pick(jsonObj, ['access_token', 'accessToken', 'token', 'access']);
+    var rt = pick(jsonObj, ['refresh_token', 'refreshToken', 'refresh']);
+    if(at){ set('aggAccess', at); found.push('access_token'); }
+    if(rt){ set('aggRefresh', rt); found.push('refresh_token'); }
+    if(document.getElementById('aggCred')){ set('aggCred', JSON.stringify(jsonObj)); found.push('凭据 JSON（' + Object.keys(jsonObj).length + ' 个字段）'); }
+  }
+  var jwt = text.match(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/);
+  if(jwt && document.getElementById('aggAccess') && !document.getElementById('aggAccess').value){ set('aggAccess', jwt[0]); found.push('JWT'); }
+  var ck = text.replace(/^cookie\s*:\s*/im, '');
+  var pairs = ck.match(/[A-Za-z0-9_.-]+=[^;\s]+/g) || [];
+  if(pairs.length >= 2 && document.getElementById('aggCookie')){ set('aggCookie', pairs.join('; ')); found.push('Cookie（' + pairs.length + ' 项）'); }
+  var tokLine = text.match(/^token\s*:\s*(\S+)$/m);
+  if(tokLine && document.getElementById('aggAccess') && !document.getElementById('aggAccess').value){ set('aggAccess', tokLine[1]); found.push('token'); }
+  if(!found.length && document.getElementById('aggAccess') && text.length >= 20 && !/\s/.test(text)){ set('aggAccess', text); found.push('令牌'); }
+  msg.textContent = found.length ? ('✓ 已自动识别：' + found.join('、') + '，已填到下面对应的框里，点「添加账号」就行') : '⚠ 还没识别出来：请确认粘的是登录后的 Cookie / 令牌 / JSON，或直接填下面的框';
+  msg.style.color = found.length ? '#1a7f37' : '#cf222e';
+}
+
+function aggRenderGuide(p){
+  var box = $('#aggGuide');
+  if(!box) return;
+  if(!p || !p.guide){ box.innerHTML = ''; return; }
+  var steps = (p.guide.steps || []).map(function(s, i){ return '<div>' + (i + 1) + '. ' + esc(s) + '</div>'; }).join('');
+  box.innerHTML = '<div class="hint" style="background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px 12px">'
+    + '<div style="margin-bottom:4px"><b>怎么拿到凭据</b>（建议用电脑操作，一次就行）'
+    + (p.guide.url ? '　<a href="' + esc(p.guide.url) + '" target="_blank" rel="noopener">打开登录页 ↗</a>' : '') + '</div>'
+    + steps + '</div>';
+}
+
 function aggKindFields(kind){
   var F = $('#aggFields');
-  var html = '<input id="aggLabel" placeholder="备注（可空，自动生成）" style="width:100%;margin-bottom:8px">';
+  var html = '<input id="aggLabel" placeholder="备注（可空，自动生成）" style="width:100%;margin-bottom:8px">'
+    + '<textarea id="aggSmart" rows="3" placeholder="智能粘贴：把复制到的内容（Cookie / 令牌 / JSON / 整段请求头）一股脑粘到这里，会自动填到下面" style="width:100%"></textarea>'
+    + '<div id="aggSmartMsg" class="hint" style="margin:4px 0 8px"></div>';
   if(kind === 'tokens' || kind === 'token'){
     html += '<input id="aggAccess" placeholder="access_token" style="width:100%;margin-bottom:8px">';
     if(kind === 'tokens') html += '<input id="aggRefresh" placeholder="refresh_token" style="width:100%">';
@@ -5906,6 +5971,8 @@ function aggKindFields(kind){
   }
   F.innerHTML = html;
   $('#aggSmsBox').hidden = kind !== 'sms';
+  var sm = document.getElementById('aggSmart');
+  if(sm) sm.addEventListener('input', aggSmartParse);
 }
 
 function aggCurrentProvider(){
@@ -5922,13 +5989,13 @@ function loadAggProviders(){
       return '<option value="' + esc(p.key) + '">' + esc(p.name) + '</option>';
     }).join('');
     var p = aggCurrentProvider();
-    if(p){ $('#aggHint').textContent = p.loginHint || ''; aggKindFields(p.loginKind); }
+    if(p){ $('#aggHint').textContent = p.loginHint || ''; aggKindFields(p.loginKind); aggRenderGuide(p); }
   }).catch(function(){});
 }
 
 $('#aggProvider').addEventListener('change', function(){
   var p = aggCurrentProvider();
-  if(p){ $('#aggHint').textContent = p.loginHint || ''; aggKindFields(p.loginKind); }
+  if(p){ $('#aggHint').textContent = p.loginHint || ''; aggKindFields(p.loginKind); aggRenderGuide(p); }
   $('#aggAddErr').textContent = '';
 });
 
